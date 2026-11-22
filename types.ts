@@ -8,6 +8,7 @@ export interface Product {
   videoUrl?: string;   // Soporte para video
   category: string;
   family: string;
+  dimensions?: string; // Medidas aproximadas opcionales (ej: 30x25 cm)
   isCustomizable: boolean; // Atributo de personalización
 }
 

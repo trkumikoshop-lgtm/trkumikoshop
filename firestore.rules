@@ -84,7 +84,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'name', 'price', 'description', 'imageUrls',
-          'videoUrl', 'category', 'family', 'isCustomizable',
+          'videoUrl', 'category', 'family', 'dimensions', 'isCustomizable',
           'sortOrder', 'updatedAt', 'updatedBy'
         ])
         && isValidId(data.id)
@@ -97,6 +97,7 @@ service cloud.firestore {
         && data.videoUrl is string && data.videoUrl.size() <= 500
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 100
         && data.family is string && data.family.size() >= 1 && data.family.size() <= 100
+        && (!('dimensions' in data) || (data.dimensions is string && data.dimensions.size() <= 100))
         && data.isCustomizable is bool
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000000
         && data.updatedAt is timestamp && data.updatedAt == request.time
@@ -153,7 +154,7 @@ service cloud.firestore {
         && incoming().id == existing().id
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'price', 'description', 'imageUrls',
-          'videoUrl', 'category', 'family', 'isCustomizable',
+          'videoUrl', 'category', 'family', 'dimensions', 'isCustomizable',
           'sortOrder', 'updatedAt', 'updatedBy'
         ])
         && isAdmin();

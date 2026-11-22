@@ -107,6 +107,11 @@
           "minLength": 1,
           "maxLength": 100
         },
+        "dimensions": {
+          "type": "string",
+          "description": "Optional approximate dimensions (e.g. 30x25 cm)",
+          "maxLength": 100
+        },
         "isCustomizable": {
           "type": "boolean",
           "description": "Whether custom dimensions or patterns are supported"

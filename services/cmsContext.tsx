@@ -221,6 +221,7 @@ export const CmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             videoUrl: data.videoUrl || '',
             category: data.category || 'General',
             family: data.family || 'General',
+            dimensions: typeof data.dimensions === 'string' ? data.dimensions : '',
             isCustomizable: Boolean(data.isCustomizable),
             sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
           });
@@ -377,6 +378,7 @@ export const CmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           videoUrl: clampStr(p.videoUrl || '', 500),
           category: clampStr(p.category || sanitizedCategories[0] || 'General', 100) || 'General',
           family: clampStr(p.family || 'General', 100) || 'General',
+          dimensions: clampStr(p.dimensions || '', 100).trim(),
           isCustomizable: Boolean(p.isCustomizable),
           sortOrder: index,
           updatedAt: serverTimestamp(),

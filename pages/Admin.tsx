@@ -995,6 +995,7 @@ const Admin: React.FC = () => {
                               videoUrl: '',
                               category: firstCat,
                               family: p.categoryFamilies[firstCat]?.[0] || 'General',
+                              dimensions: '',
                               isCustomizable: true,
                             },
                             ...p.products,
@@ -1279,19 +1280,40 @@ const Admin: React.FC = () => {
                           </p>
                         </div>
 
-                        <textarea
-                          value={p.description}
-                          onChange={(e) =>
-                            updateConfig((prev) => ({
-                              ...prev,
-                              products: prev.products.map((pr) =>
-                                pr.id === p.id ? { ...pr, description: e.target.value } : pr
-                              ),
-                            }))
-                          }
-                          className={`${inputClass} h-32`}
-                          placeholder="Detalles de la pieza..."
-                        />
+                        <div>
+                          <label className={labelClass}>Medidas aprox. (Opcional)</label>
+                          <input
+                            value={p.dimensions || ''}
+                            onChange={(e) =>
+                              updateConfig((prev) => ({
+                                ...prev,
+                                products: prev.products.map((pr) =>
+                                  pr.id === p.id ? { ...pr, dimensions: e.target.value } : pr
+                                ),
+                              }))
+                            }
+                            maxLength={100}
+                            className={inputClass}
+                            placeholder="Ej: 30x25 cm (si queda vacío no se mostrará)"
+                          />
+                        </div>
+
+                        <div>
+                          <label className={labelClass}>Descripción</label>
+                          <textarea
+                            value={p.description}
+                            onChange={(e) =>
+                              updateConfig((prev) => ({
+                                ...prev,
+                                products: prev.products.map((pr) =>
+                                  pr.id === p.id ? { ...pr, description: e.target.value } : pr
+                                ),
+                              }))
+                            }
+                            className={`${inputClass} h-32`}
+                            placeholder="Detalles de la pieza..."
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>

@@ -297,9 +297,18 @@ const Products: React.FC = () => {
                 <h2 className="text-3xl md:text-5xl font-serif-jp font-bold text-wood-dark mb-4 tracking-tight">{selectedProduct.name}</h2>
                 <div className="text-2xl md:text-3xl font-serif-jp text-wood-dark/70 mb-8 italic">{selectedProduct.price}€</div>
                 
-                <p className="text-gray-600 font-playfair italic text-md md:text-lg leading-relaxed whitespace-pre-wrap mb-8">
+                <p className="text-gray-600 font-playfair italic text-md md:text-lg leading-relaxed whitespace-pre-wrap mb-6">
                   {selectedProduct.description}
                 </p>
+
+                {selectedProduct.dimensions?.trim() && (
+                  <p className="text-sm text-wood-dark font-medium mb-8 border-l-2 border-orange-700 pl-3">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-wood-dark/70 mr-2">
+                      Medidas aprox.:
+                    </span>
+                    {selectedProduct.dimensions.trim()}
+                  </p>
+                )}
 
                 {selectedProduct.isCustomizable && (
                   <div className="bg-orange-50 border-2 border-orange-200 p-4 mb-8 flex items-center gap-4">
