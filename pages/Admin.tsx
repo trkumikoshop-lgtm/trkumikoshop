@@ -35,8 +35,8 @@ const MAX_DB_BYTES = 1024 * 1024 * 1024; // 1 GiB plan Spark gratuito
 const MAX_MONTHLY_EGRESS_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB/mes plan Spark gratuito
 
 const textEncoder = new TextEncoder();
-const measureJsonBytes = (value: unknown): number =>
-  textEncoder.encode(JSON.stringify(value)).length;
+const measureUtf8 = (str: string): number => textEncoder.encode(str).length;
+const measureImgBytes = (url?: string): number => (url ? url.length : 0);
 
 const formatBytes = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`;
@@ -80,21 +80,36 @@ const Admin: React.FC = () => {
   const latestConfigRef = useRef<SiteConfig>(config);
 
   const memoryStats = useMemo(() => {
-    const settingsPayload = {
-      siteName: config.siteName || '',
-      logoUrl: config.logoUrl || '',
-      home: config.home,
-      about: config.about,
-      contact: config.contact,
-      categories: config.categories,
-      categoryFamilies: config.categoryFamilies,
-    };
-    const settingsBytes = measureJsonBytes(settingsPayload) + 200;
+    const settingsBytes =
+      measureImgBytes(config.logoUrl) +
+      measureImgBytes(config.home?.heroImage) +
+      measureImgBytes(config.about?.image) +
+      measureUtf8(
+        JSON.stringify({
+          siteName: config.siteName || '',
+          home: { title: config.home?.title || '', subtitle: config.home?.subtitle || '' },
+          about: { title: config.about?.title || '', content: config.about?.content || '' },
+          contact: config.contact,
+          categories: config.categories,
+          categoryFamilies: config.categoryFamilies,
+        })
+      ) +
+      250;
 
     const productBytesMap: Record<string, number> = {};
     let totalProductsBytes = 0;
     for (const p of config.products) {
-      const b = measureJsonBytes(p) + 200;
+      let imgsBytes = 0;
+      for (const u of p.imageUrls) imgsBytes += measureImgBytes(u) + 4;
+      const b =
+        imgsBytes +
+        measureUtf8(p.name || '') +
+        measureUtf8(p.description || '') +
+        measureUtf8(p.videoUrl || '') +
+        measureUtf8(p.category || '') +
+        measureUtf8(p.family || '') +
+        measureUtf8(p.dimensions || '') +
+        300;
       productBytesMap[p.id] = b;
       totalProductsBytes += b;
     }
@@ -102,7 +117,13 @@ const Admin: React.FC = () => {
     const blogBytesMap: Record<string, number> = {};
     let totalBlogBytes = 0;
     for (const post of config.blog) {
-      const b = measureJsonBytes(post) + 200;
+      const b =
+        measureImgBytes(post.imageUrl) +
+        measureUtf8(post.title || '') +
+        measureUtf8(post.excerpt || '') +
+        measureUtf8(post.content || '') +
+        measureUtf8(post.date || '') +
+        280;
       blogBytesMap[post.id] = b;
       totalBlogBytes += b;
     }
@@ -274,25 +295,27 @@ const Admin: React.FC = () => {
               ],
             },
             product: {
-              targetLen: 115_000,
+              targetLen: 95_000,
               attempts: [
                 [960, 0.78],
                 [900, 0.74],
                 [840, 0.7],
-                [760, 0.68],
-                [680, 0.64],
-                [600, 0.58],
+                [760, 0.66],
+                [680, 0.62],
+                [600, 0.56],
+                [540, 0.52],
               ],
             },
             blog: {
-              targetLen: 115_000,
+              targetLen: 95_000,
               attempts: [
                 [960, 0.78],
                 [900, 0.74],
                 [840, 0.7],
-                [760, 0.68],
-                [680, 0.64],
-                [600, 0.58],
+                [760, 0.66],
+                [680, 0.62],
+                [600, 0.56],
+                [540, 0.52],
               ],
             },
           };
@@ -318,20 +341,13 @@ const Admin: React.FC = () => {
     });
   };
 
-  const compressImage = (file: File, profile: CompressionProfile): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = async (event) => {
-        try {
-          const optimized = await compressImageSource(event.target?.result as string, profile);
-          resolve(optimized);
-        } catch (err) {
-          reject(err);
-        }
-      };
-      reader.onerror = () => reject(new Error('Error de lectura'));
-    });
+  const compressImage = async (file: File, profile: CompressionProfile): Promise<string> => {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      return await compressImageSource(objectUrl, profile);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   };
 
   const handleSave = async () => {
