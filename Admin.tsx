@@ -28,15 +28,37 @@ import {
   LogOut,
   HardDrive,
   Minimize2,
+  Search,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 const MAX_DOC_BYTES = 950_000;
 const MAX_DB_BYTES = 1024 * 1024 * 1024; // 1 GiB plan Spark gratuito
 const MAX_MONTHLY_EGRESS_BYTES = 10 * 1024 * 1024 * 1024; // 10 GiB/mes plan Spark gratuito
 
+const ALPHABET_LETTERS = [
+  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+  'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+];
+
+const normalizeSearchText = (value: string): string =>
+  (value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+
+const getProductLetter = (name: string): string => {
+  const normalized = normalizeSearchText(name);
+  if (!normalized) return '#';
+  const ch = normalized.charAt(0).toUpperCase();
+  return ch >= 'A' && ch <= 'Z' ? ch : '#';
+};
+
 const textEncoder = new TextEncoder();
-const measureJsonBytes = (value: unknown): number =>
-  textEncoder.encode(JSON.stringify(value)).length;
+const measureUtf8 = (str: string): number => textEncoder.encode(str).length;
+const measureImgBytes = (url?: string): number => (url ? url.length : 0);
 
 const formatBytes = (bytes: number): string => {
   if (bytes < 1024) return `${bytes} B`;
@@ -73,6 +95,12 @@ const Admin: React.FC = () => {
   const [authError, setAuthError] = useState<string | null>(null);
   const [lastCompressionNote, setLastCompressionNote] = useState<string | null>(null);
   const [isOptimizingAll, setIsOptimizingAll] = useState(false);
+  const [productSearch, setProductSearch] = useState('');
+  const [selectedLetter, setSelectedLetter] = useState<string>('ALL');
+  const [expandedProductIds, setExpandedProductIds] = useState<Record<string, boolean>>({});
+  const [pinnedNewIds, setPinnedNewIds] = useState<string[]>([]);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const frozenProductKeysRef = useRef<Record<string, { letter: string; name: string }>>({});
   const [urlInputs, setUrlInputs] = useState<Record<string, string>>({});
   const [newCatName, setNewCatName] = useState('');
   const [newFamilyInputs, setNewFamilyInputs] = useState<Record<string, string>>({});
@@ -80,21 +108,36 @@ const Admin: React.FC = () => {
   const latestConfigRef = useRef<SiteConfig>(config);
 
   const memoryStats = useMemo(() => {
-    const settingsPayload = {
-      siteName: config.siteName || '',
-      logoUrl: config.logoUrl || '',
-      home: config.home,
-      about: config.about,
-      contact: config.contact,
-      categories: config.categories,
-      categoryFamilies: config.categoryFamilies,
-    };
-    const settingsBytes = measureJsonBytes(settingsPayload) + 200;
+    const settingsBytes =
+      measureImgBytes(config.logoUrl) +
+      measureImgBytes(config.home?.heroImage) +
+      measureImgBytes(config.about?.image) +
+      measureUtf8(
+        JSON.stringify({
+          siteName: config.siteName || '',
+          home: { title: config.home?.title || '', subtitle: config.home?.subtitle || '' },
+          about: { title: config.about?.title || '', content: config.about?.content || '' },
+          contact: config.contact,
+          categories: config.categories,
+          categoryFamilies: config.categoryFamilies,
+        })
+      ) +
+      250;
 
     const productBytesMap: Record<string, number> = {};
     let totalProductsBytes = 0;
     for (const p of config.products) {
-      const b = measureJsonBytes(p) + 200;
+      let imgsBytes = 0;
+      for (const u of p.imageUrls) imgsBytes += measureImgBytes(u) + 4;
+      const b =
+        imgsBytes +
+        measureUtf8(p.name || '') +
+        measureUtf8(p.description || '') +
+        measureUtf8(p.videoUrl || '') +
+        measureUtf8(p.category || '') +
+        measureUtf8(p.family || '') +
+        measureUtf8(p.dimensions || '') +
+        300;
       productBytesMap[p.id] = b;
       totalProductsBytes += b;
     }
@@ -102,7 +145,13 @@ const Admin: React.FC = () => {
     const blogBytesMap: Record<string, number> = {};
     let totalBlogBytes = 0;
     for (const post of config.blog) {
-      const b = measureJsonBytes(post) + 200;
+      const b =
+        measureImgBytes(post.imageUrl) +
+        measureUtf8(post.title || '') +
+        measureUtf8(post.excerpt || '') +
+        measureUtf8(post.content || '') +
+        measureUtf8(post.date || '') +
+        280;
       blogBytesMap[post.id] = b;
       totalBlogBytes += b;
     }
@@ -147,6 +196,79 @@ const Admin: React.FC = () => {
       totalDocsCount: 1 + config.products.length + config.blog.length,
     };
   }, [config]);
+
+  const productCatalogView = useMemo(() => {
+    const pinnedSet = new Set(pinnedNewIds);
+    const pinnedItems = config.products.filter((p) => pinnedSet.has(p.id));
+    const regularItems = config.products.filter((p) => !pinnedSet.has(p.id));
+
+    const getStableLetter = (p: SiteConfig['products'][number]) =>
+      editingProductId === p.id && frozenProductKeysRef.current[p.id]
+        ? frozenProductKeysRef.current[p.id].letter
+        : getProductLetter(p.name);
+
+    const getStableSortName = (p: SiteConfig['products'][number]) =>
+      editingProductId === p.id && frozenProductKeysRef.current[p.id]
+        ? frozenProductKeysRef.current[p.id].name
+        : p.name;
+
+    const letterCounts: Record<string, number> = {};
+    for (const l of ALPHABET_LETTERS) letterCounts[l] = 0;
+    let hashCount = 0;
+    for (const p of regularItems) {
+      const l = getStableLetter(p);
+      if (l === '#') hashCount++;
+      else letterCounts[l] = (letterCounts[l] || 0) + 1;
+    }
+
+    const q = normalizeSearchText(productSearch);
+    const matchesSearch = (p: SiteConfig['products'][number]) => {
+      if (!q) return true;
+      return (
+        normalizeSearchText(p.name).includes(q) ||
+        normalizeSearchText(p.category).includes(q) ||
+        normalizeSearchText(p.family).includes(q) ||
+        normalizeSearchText(p.dimensions || '').includes(q) ||
+        normalizeSearchText(p.description).includes(q)
+      );
+    };
+
+    const filteredRegular = regularItems
+      .filter((p) => {
+        if (selectedLetter !== 'ALL' && getStableLetter(p) !== selectedLetter) return false;
+        return matchesSearch(p);
+      })
+      .sort((a, b) =>
+        getStableSortName(a)
+          .trim()
+          .localeCompare(getStableSortName(b).trim(), 'es', { sensitivity: 'base', numeric: true })
+      );
+
+    const groupsMap = new Map<string, SiteConfig['products']>();
+    for (const p of filteredRegular) {
+      const l = getStableLetter(p);
+      const arr = groupsMap.get(l) || [];
+      arr.push(p);
+      groupsMap.set(l, arr);
+    }
+
+    const orderedLetters = [...ALPHABET_LETTERS, '#'];
+    const groups = orderedLetters
+      .filter((l) => groupsMap.has(l))
+      .map((l) => ({ letter: l, items: groupsMap.get(l)! }));
+
+    const filteredPinned = pinnedItems.filter(matchesSearch);
+    const totalVisible = filteredPinned.length + filteredRegular.length;
+
+    return {
+      letterCounts,
+      hashCount,
+      groups,
+      filteredPinned,
+      totalVisible,
+      totalRegular: regularItems.length,
+    };
+  }, [config.products, pinnedNewIds, productSearch, selectedLetter, editingProductId]);
 
   useEffect(() => {
     if (!hasChanges) {
@@ -274,25 +396,27 @@ const Admin: React.FC = () => {
               ],
             },
             product: {
-              targetLen: 115_000,
+              targetLen: 95_000,
               attempts: [
                 [960, 0.78],
                 [900, 0.74],
                 [840, 0.7],
-                [760, 0.68],
-                [680, 0.64],
-                [600, 0.58],
+                [760, 0.66],
+                [680, 0.62],
+                [600, 0.56],
+                [540, 0.52],
               ],
             },
             blog: {
-              targetLen: 115_000,
+              targetLen: 95_000,
               attempts: [
                 [960, 0.78],
                 [900, 0.74],
                 [840, 0.7],
-                [760, 0.68],
-                [680, 0.64],
-                [600, 0.58],
+                [760, 0.66],
+                [680, 0.62],
+                [600, 0.56],
+                [540, 0.52],
               ],
             },
           };
@@ -318,20 +442,13 @@ const Admin: React.FC = () => {
     });
   };
 
-  const compressImage = (file: File, profile: CompressionProfile): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.readAsDataURL(file);
-      reader.onload = async (event) => {
-        try {
-          const optimized = await compressImageSource(event.target?.result as string, profile);
-          resolve(optimized);
-        } catch (err) {
-          reject(err);
-        }
-      };
-      reader.onerror = () => reject(new Error('Error de lectura'));
-    });
+  const compressImage = async (file: File, profile: CompressionProfile): Promise<string> => {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      return await compressImageSource(objectUrl, profile);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
   };
 
   const handleSave = async () => {
@@ -344,6 +461,7 @@ const Admin: React.FC = () => {
       if (result.success) {
         setSaveSuccess(true);
         setHasChanges(false);
+        setPinnedNewIds([]);
       } else {
         setErrorBanner(result.error || 'No se pudo guardar en la nube.');
       }
@@ -974,20 +1092,26 @@ const Admin: React.FC = () => {
             )}
 
             {activeTab === 'products' && (
-              <div className="space-y-12 animate-in fade-in">
-                <div className="flex justify-between items-center border-b-4 border-[#EBDCC5] pb-8">
-                  <h3 className={sectionTitle}>
-                    <ShoppingBag size={28} /> Catálogo de Piezas
-                  </h3>
+              <div className="space-y-8 animate-in fade-in">
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 border-b-4 border-[#EBDCC5] pb-6">
+                  <div>
+                    <h3 className="text-3xl font-serif-jp text-[#4A3728] font-bold flex items-center gap-4">
+                      <ShoppingBag size={28} /> Catálogo de Piezas
+                    </h3>
+                    <p className="text-xs text-gray-500 mt-1">
+                      Mostrando {productCatalogView.totalVisible} de {config.products.length} piezas
+                    </p>
+                  </div>
                   <button
-                    onClick={() =>
+                    onClick={() => {
+                      const newId = Date.now().toString();
                       updateConfig((p) => {
                         const firstCat = p.categories[0] || 'General';
                         return {
                           ...p,
                           products: [
                             {
-                              id: Date.now().toString(),
+                              id: newId,
                               name: 'Nueva Pieza',
                               price: 0,
                               description: '',
@@ -995,305 +1119,595 @@ const Admin: React.FC = () => {
                               videoUrl: '',
                               category: firstCat,
                               family: p.categoryFamilies[firstCat]?.[0] || 'General',
+                              dimensions: '',
                               isCustomizable: true,
                             },
                             ...p.products,
                           ],
                         };
-                      })
-                    }
-                    className="bg-orange-600 text-white px-10 py-6 text-[11px] font-black border-b-8 border-orange-900 shadow-xl"
+                      });
+                      setProductSearch('');
+                      setSelectedLetter('ALL');
+                      setPinnedNewIds((prev) => [newId, ...prev]);
+                      setExpandedProductIds((prev) => ({ ...prev, [newId]: true }));
+                    }}
+                    className="bg-orange-600 text-white px-8 py-4 text-[11px] font-black border-b-4 border-orange-900 shadow-lg hover:bg-orange-700 shrink-0"
                   >
-                    NUEVO PRODUCTO
+                    + NUEVO PRODUCTO
                   </button>
                 </div>
-                {config.products.map((p) => (
-                  <div
-                    key={p.id}
-                    className="bg-white border-2 border-[#EBDCC5] p-10 shadow-md space-y-10 relative border-l-[12px] border-l-[#4A3728]"
-                  >
-                    <button
-                      onClick={() =>
-                        updateConfig((prev) => ({
-                          ...prev,
-                          products: prev.products.filter((pr) => pr.id !== p.id),
-                        }))
-                      }
-                      className="absolute top-8 right-8 text-gray-300 hover:text-red-600"
-                    >
-                      <Trash2 size={24} />
-                    </button>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-10">
-                      <div className="space-y-6">
-                        {(() => {
-                          const prodBytes = memoryStats.productBytesMap[p.id] || 0;
-                          const prodPct = Math.min(100, (prodBytes / MAX_DOC_BYTES) * 100);
-                          return (
-                            <div className="p-3 bg-gray-50 border border-[#EBDCC5] rounded-sm space-y-1.5">
-                              <div className="flex justify-between text-[9px] font-black uppercase tracking-wider text-[#4A3728]">
-                                <span>Memoria pieza</span>
-                                <span
-                                  className={
-                                    prodPct >= 88
-                                      ? 'text-red-700'
-                                      : prodPct >= 70
-                                        ? 'text-amber-700'
-                                        : 'text-emerald-800'
-                                  }
-                                >
-                                  {formatBytes(prodBytes)} / 950 KB · {p.imageUrls.length}/10 fotos
-                                </span>
-                              </div>
-                              <div className="w-full h-1.5 bg-gray-200 rounded-sm overflow-hidden">
-                                <div
-                                  className={`h-full transition-all ${
-                                    prodPct >= 88
-                                      ? 'bg-red-600'
-                                      : prodPct >= 70
-                                        ? 'bg-amber-500'
-                                        : 'bg-emerald-600'
-                                  }`}
-                                  style={{ width: `${Math.max(2, prodPct)}%` }}
-                                />
-                              </div>
-                              {(prodPct >= 88 || p.imageUrls.length > 10) && (
-                                <p className="text-[9px] text-red-700 font-bold">
-                                  Cerca o por encima del límite de 1 MB por producto. Reduce fotos o usa URLs.
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-                        <label className={labelClass}>Fotografías</label>
-                        <div className="grid grid-cols-2 gap-3 mb-4">
-                          {p.imageUrls.map((url, idx) => (
-                            <div
-                              key={idx}
-                              className="relative aspect-square border-2 border-[#EBDCC5] overflow-hidden group/img"
-                            >
-                              <img src={url} className="w-full h-full object-cover" />
-                              <button
-                                onClick={() =>
-                                  updateConfig((prev) => ({
-                                    ...prev,
-                                    products: prev.products.map((pr) =>
-                                      pr.id === p.id
-                                        ? {
-                                            ...pr,
-                                            imageUrls: pr.imageUrls.filter((_, i) => i !== idx),
-                                          }
-                                        : pr
-                                    ),
-                                  }))
-                                }
-                                className="absolute inset-0 bg-red-600/80 text-white opacity-0 group-hover/img:opacity-100 flex items-center justify-center"
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
 
-                        <div className="space-y-4 bg-tilo/20 p-4 border border-wood-pale rounded-sm">
-                          <div className="relative">
-                            <button className="w-full bg-wood-dark text-white p-3 flex items-center justify-center gap-2 text-[9px] font-bold uppercase tracking-widest">
-                              <Upload size={14} /> Subir Archivo
-                            </button>
-                            <input
-                              type="file"
-                              onChange={(e) => handleFileUpload(e, p.id, 'product-img')}
-                              className="absolute inset-0 opacity-0 cursor-pointer"
-                              accept="image/*"
-                            />
-                          </div>
-                          <div className="flex gap-2">
-                            <input
-                              value={urlInputs[p.id] || ''}
-                              onChange={(e) =>
-                                setUrlInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
-                              }
-                              placeholder="URL de imagen..."
-                              className="flex-grow p-2 text-xs border border-wood-pale"
-                            />
-                            <button
-                              onClick={() => handleUrlUpload(p.id, 'product-img')}
-                              className="bg-orange-600 text-white p-2"
-                            >
-                              <LinkIcon size={14} />
-                            </button>
-                          </div>
-                        </div>
+                {/* Buscador + Índice A-Z */}
+                <div className="bg-white border-2 border-[#EBDCC5] p-5 rounded-sm shadow-sm space-y-4">
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <div className="relative flex-grow">
+                      <Search
+                        size={18}
+                        className="absolute left-3.5 top-1/2 -translate-y-1/2 text-wood-dark/50"
+                      />
+                      <input
+                        type="text"
+                        value={productSearch}
+                        onChange={(e) => setProductSearch(e.target.value)}
+                        placeholder="Buscar producto por nombre, categoría, familia, medidas..."
+                        className="w-full pl-11 pr-10 py-3 bg-[#FDFBF7] border-2 border-[#EBDCC5] focus:border-[#4A3728] outline-none text-sm text-[#4A3728] rounded-sm font-medium"
+                      />
+                      {productSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setProductSearch('')}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-[#4A3728] p-1"
+                          title="Limpiar búsqueda"
+                        >
+                          <X size={16} />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allOpen: Record<string, boolean> = {};
+                          config.products.forEach((p) => {
+                            allOpen[p.id] = true;
+                          });
+                          setExpandedProductIds(allOpen);
+                        }}
+                        className="px-4 py-2.5 bg-tilo/40 border border-[#EBDCC5] text-[10px] font-black uppercase tracking-wider text-[#4A3728] hover:bg-tilo rounded-sm"
+                      >
+                        Expandir todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedProductIds({})}
+                        className="px-4 py-2.5 bg-white border border-[#EBDCC5] text-[10px] font-black uppercase tracking-wider text-gray-500 hover:text-[#4A3728] rounded-sm"
+                      >
+                        Contraer todas
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Barra alfabética A-Z */}
+                  <div className="pt-2 border-t border-[#EBDCC5]/70">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedLetter('ALL')}
+                        className={`px-3 py-1.5 text-[10px] font-black uppercase tracking-wider rounded-sm border transition-all ${
+                          selectedLetter === 'ALL'
+                            ? 'bg-[#4A3728] text-white border-[#4A3728]'
+                            : 'bg-[#FDFBF7] text-[#4A3728] border-[#EBDCC5] hover:bg-tilo/50'
+                        }`}
+                      >
+                        Todas ({productCatalogView.totalRegular})
+                      </button>
+                      {ALPHABET_LETTERS.map((letter) => {
+                        const count = productCatalogView.letterCounts[letter] || 0;
+                        const isActive = selectedLetter === letter;
+                        return (
+                          <button
+                            key={letter}
+                            type="button"
+                            disabled={count === 0 && !isActive}
+                            onClick={() => setSelectedLetter(isActive ? 'ALL' : letter)}
+                            title={count > 0 ? `${letter} (${count})` : `Sin piezas en ${letter}`}
+                            className={`min-w-[34px] px-2 py-1.5 text-[11px] font-black rounded-sm border transition-all ${
+                              isActive
+                                ? 'bg-orange-600 text-white border-orange-700 shadow-sm'
+                                : count > 0
+                                  ? 'bg-white text-[#4A3728] border-[#EBDCC5] hover:bg-tilo/50 hover:border-[#4A3728]'
+                                  : 'bg-gray-50 text-gray-300 border-gray-100 cursor-default'
+                            }`}
+                          >
+                            {letter}
+                          </button>
+                        );
+                      })}
+                      {(productCatalogView.hashCount > 0 || selectedLetter === '#') && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLetter(selectedLetter === '#' ? 'ALL' : '#')}
+                          className={`min-w-[34px] px-2 py-1.5 text-[11px] font-black rounded-sm border transition-all ${
+                            selectedLetter === '#'
+                              ? 'bg-orange-600 text-white border-orange-700 shadow-sm'
+                              : 'bg-white text-[#4A3728] border-[#EBDCC5] hover:bg-tilo/50'
+                          }`}
+                        >
+                          #
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {productCatalogView.totalVisible === 0 && (
+                  <div className="bg-white border-2 border-[#EBDCC5] p-12 text-center space-y-4 rounded-sm">
+                    <p className="text-sm text-gray-500 font-medium">
+                      No hay productos que coincidan con tu búsqueda
+                      {selectedLetter !== 'ALL' ? ` en la letra "${selectedLetter}"` : ''}.
+                    </p>
+                    <div className="flex justify-center gap-3">
+                      {selectedLetter !== 'ALL' && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLetter('ALL')}
+                          className="px-4 py-2 bg-[#4A3728] text-white text-[10px] font-black uppercase tracking-widest rounded-sm"
+                        >
+                          Ver en todas las letras
+                        </button>
+                      )}
+                      {productSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setProductSearch('')}
+                          className="px-4 py-2 border border-[#EBDCC5] text-[#4A3728] text-[10px] font-black uppercase tracking-widest rounded-sm"
+                        >
+                          Limpiar búsqueda
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {[
+                  ...(productCatalogView.filteredPinned.length > 0
+                    ? [{ letter: 'NUEVAS', items: productCatalogView.filteredPinned }]
+                    : []),
+                  ...productCatalogView.groups,
+                ].map((group) => (
+                  <div key={group.letter} className="space-y-5">
+                    <div className="flex items-center gap-4 pt-2">
+                      <div
+                        className={`px-3.5 h-10 font-serif-jp font-bold text-lg flex items-center justify-center rounded-sm shadow-sm shrink-0 ${
+                          group.letter === 'NUEVAS'
+                            ? 'bg-orange-600 text-white text-xs tracking-widest uppercase'
+                            : 'w-10 bg-[#4A3728] text-white'
+                        }`}
+                      >
+                        {group.letter}
                       </div>
-                      <div className="md:col-span-2 space-y-6">
-                        <div className="grid grid-cols-2 gap-6">
-                          <div>
-                            <label className={labelClass}>Nombre</label>
-                            <input
-                              value={p.name}
-                              onChange={(e) =>
-                                updateConfig((prev) => ({
-                                  ...prev,
-                                  products: prev.products.map((pr) =>
-                                    pr.id === p.id ? { ...pr, name: e.target.value } : pr
-                                  ),
-                                }))
-                              }
-                              className={inputClass}
-                            />
-                          </div>
-                          <div>
-                            <label className={labelClass}>Precio (€)</label>
-                            <input
-                              type="number"
-                              min={0}
-                              value={p.price}
-                              onChange={(e) =>
-                                updateConfig((prev) => ({
-                                  ...prev,
-                                  products: prev.products.map((pr) =>
-                                    pr.id === p.id ? { ...pr, price: Number(e.target.value) } : pr
-                                  ),
-                                }))
-                              }
-                              className={inputClass}
-                            />
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-2 gap-6">
-                          <div>
-                            <label className={labelClass}>Categoría</label>
-                            <select
-                              value={p.category}
-                              onChange={(e) =>
-                                updateConfig((prev) => ({
-                                  ...prev,
-                                  products: prev.products.map((pr) =>
-                                    pr.id === p.id
-                                      ? {
-                                          ...pr,
-                                          category: e.target.value,
-                                          family:
-                                            prev.categoryFamilies[e.target.value]?.[0] || 'General',
-                                        }
-                                      : pr
-                                  ),
-                                }))
-                              }
-                              className={inputClass}
-                            >
-                              {config.categories.map((c) => (
-                                <option key={c} value={c}>
-                                  {c}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div>
-                            <label className={labelClass}>Familia</label>
-                            <select
-                              value={p.family}
-                              onChange={(e) =>
-                                updateConfig((prev) => ({
-                                  ...prev,
-                                  products: prev.products.map((pr) =>
-                                    pr.id === p.id ? { ...pr, family: e.target.value } : pr
-                                  ),
-                                }))
-                              }
-                              className={inputClass}
-                            >
-                              {(config.categoryFamilies[p.category] || ['General']).map((f) => (
-                                <option key={f} value={f}>
-                                  {f}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                        <div>
-                          <label className={labelClass}>Personalización</label>
-                          <div className="flex items-center gap-4 bg-orange-50 p-4 border border-orange-200 rounded-sm">
-                            <input
-                              type="checkbox"
-                              id={`check-${p.id}`}
-                              checked={p.isCustomizable}
-                              onChange={(e) =>
-                                updateConfig((prev) => ({
-                                  ...prev,
-                                  products: prev.products.map((pr) =>
-                                    pr.id === p.id ? { ...pr, isCustomizable: e.target.checked } : pr
-                                  ),
-                                }))
-                              }
-                              className="w-6 h-6 accent-orange-700 cursor-pointer"
-                            />
-                            <label
-                              htmlFor={`check-${p.id}`}
-                              className="text-[11px] font-black uppercase tracking-widest text-orange-900 cursor-pointer"
-                            >
-                              Admite personalización
-                            </label>
-                          </div>
-                        </div>
-
-                        <div className="space-y-4">
-                          <label className={labelClass}>URL de Video (YouTube o MP4)</label>
-                          <div className="flex gap-2">
-                            <div className="relative flex-grow">
-                              <Video
-                                className="absolute left-4 top-1/2 -translate-y-1/2 text-wood-dark/40"
-                                size={18}
-                              />
-                              <input
-                                value={p.videoUrl || ''}
-                                onChange={(e) =>
-                                  updateConfig((prev) => ({
-                                    ...prev,
-                                    products: prev.products.map((pr) =>
-                                      pr.id === p.id ? { ...pr, videoUrl: e.target.value } : pr
-                                    ),
-                                  }))
-                                }
-                                className={`${inputClass} pl-12`}
-                                placeholder="Ej: https://youtube.com/watch?v=..."
-                              />
-                            </div>
-                            {p.videoUrl && (
-                              <button
-                                onClick={() =>
-                                  updateConfig((prev) => ({
-                                    ...prev,
-                                    products: prev.products.map((pr) =>
-                                      pr.id === p.id ? { ...pr, videoUrl: '' } : pr
-                                    ),
-                                  }))
-                                }
-                                className="bg-red-500 text-white p-4 rounded-sm hover:bg-red-700"
-                              >
-                                <X size={20} />
-                              </button>
-                            )}
-                          </div>
-                          <p className="text-[9px] text-gray-400 italic">
-                            Soporta enlaces de YouTube o rutas directas a archivos .mp4
-                          </p>
-                        </div>
-
-                        <textarea
-                          value={p.description}
-                          onChange={(e) =>
-                            updateConfig((prev) => ({
-                              ...prev,
-                              products: prev.products.map((pr) =>
-                                pr.id === p.id ? { ...pr, description: e.target.value } : pr
-                              ),
-                            }))
-                          }
-                          className={`${inputClass} h-32`}
-                          placeholder="Detalles de la pieza..."
-                        />
+                      <div className="flex-grow border-b-2 border-[#EBDCC5] pb-1.5 flex items-center justify-between">
+                        <span className="text-[11px] font-black uppercase tracking-[0.25em] text-[#4A3728]">
+                          {group.letter === 'NUEVAS'
+                            ? 'Piezas recién añadidas (pulsa Guardar para ordenar)'
+                            : `Letra ${group.letter}`}
+                        </span>
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">
+                          {group.items.length} {group.items.length === 1 ? 'pieza' : 'piezas'}
+                        </span>
                       </div>
                     </div>
+
+                    {group.items.map((p) => {
+                      const isExpanded = Boolean(expandedProductIds[p.id]);
+                      const prodBytes = memoryStats.productBytesMap[p.id] || 0;
+                      const prodPct = Math.min(100, (prodBytes / MAX_DOC_BYTES) * 100);
+                      return (
+                        <div
+                          key={p.id}
+                          className="bg-white border-2 border-[#EBDCC5] shadow-sm rounded-sm border-l-[10px] border-l-[#4A3728] overflow-hidden"
+                        >
+                          {/* Cabecera compacta siempre visible */}
+                          <div
+                            onClick={() =>
+                              setExpandedProductIds((prev) => ({
+                                ...prev,
+                                [p.id]: !prev[p.id],
+                              }))
+                            }
+                            className="p-4 md:p-5 flex items-center justify-between gap-4 cursor-pointer hover:bg-tilo/15 transition-colors"
+                          >
+                            <div className="flex items-center gap-4 min-w-0">
+                              <div className="w-14 h-14 bg-gray-100 border border-[#EBDCC5] rounded-sm overflow-hidden shrink-0 flex items-center justify-center">
+                                {p.imageUrls[0] ? (
+                                  <img
+                                    src={p.imageUrls[0]}
+                                    alt={p.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <ShoppingBag size={18} className="text-gray-300" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h4 className="font-serif-jp font-bold text-base md:text-lg text-[#4A3728] truncate">
+                                    {p.name || 'Pieza sin nombre'}
+                                  </h4>
+                                  <span className="text-xs font-bold text-orange-800 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-sm">
+                                    {p.price}€
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-gray-500 font-medium mt-0.5">
+                                  <span className="uppercase tracking-wider font-bold text-[#4A3728]/70">
+                                    {p.category} · {p.family}
+                                  </span>
+                                  {p.dimensions?.trim() && <span>Medidas: {p.dimensions.trim()}</span>}
+                                  <span
+                                    className={
+                                      prodPct >= 88
+                                        ? 'text-red-700 font-bold'
+                                        : prodPct >= 70
+                                          ? 'text-amber-700 font-bold'
+                                          : 'text-emerald-800 font-bold'
+                                    }
+                                  >
+                                    {formatBytes(prodBytes)} ({p.imageUrls.length}/10 fotos)
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedProductIds((prev) => ({
+                                    ...prev,
+                                    [p.id]: !prev[p.id],
+                                  }));
+                                }}
+                                className="px-3 py-2 border border-[#EBDCC5] bg-[#FDFBF7] hover:bg-[#4A3728] hover:text-white text-[#4A3728] text-[10px] font-black uppercase tracking-wider rounded-sm flex items-center gap-1.5 transition-colors"
+                              >
+                                {isExpanded ? (
+                                  <>
+                                    <ChevronUp size={14} /> Ocultar
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown size={14} /> Editar
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateConfig((prev) => ({
+                                    ...prev,
+                                    products: prev.products.filter((pr) => pr.id !== p.id),
+                                  }));
+                                }}
+                                title="Eliminar pieza"
+                                className="p-2 text-gray-300 hover:text-red-600 transition-colors"
+                              >
+                                <Trash2 size={18} />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Editor completo desplegable */}
+                          {isExpanded && (
+                            <div className="p-6 md:p-8 pt-6 border-t-2 border-[#EBDCC5] bg-[#FDFBF7]/40">
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+                                <div className="space-y-6">
+                                  <div className="p-3 bg-white border border-[#EBDCC5] rounded-sm space-y-1.5">
+                                    <div className="flex justify-between text-[9px] font-black uppercase tracking-wider text-[#4A3728]">
+                                      <span>Memoria pieza</span>
+                                      <span
+                                        className={
+                                          prodPct >= 88
+                                            ? 'text-red-700'
+                                            : prodPct >= 70
+                                              ? 'text-amber-700'
+                                              : 'text-emerald-800'
+                                        }
+                                      >
+                                        {formatBytes(prodBytes)} / 950 KB · {p.imageUrls.length}/10 fotos
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1.5 bg-gray-200 rounded-sm overflow-hidden">
+                                      <div
+                                        className={`h-full transition-all ${
+                                          prodPct >= 88
+                                            ? 'bg-red-600'
+                                            : prodPct >= 70
+                                              ? 'bg-amber-500'
+                                              : 'bg-emerald-600'
+                                        }`}
+                                        style={{ width: `${Math.max(2, prodPct)}%` }}
+                                      />
+                                    </div>
+                                    {(prodPct >= 88 || p.imageUrls.length > 10) && (
+                                      <p className="text-[9px] text-red-700 font-bold">
+                                        Cerca o por encima del límite de 1 MB por producto. Reduce fotos o usa URLs.
+                                      </p>
+                                    )}
+                                  </div>
+                                  <label className={labelClass}>Fotografías</label>
+                                  <div className="grid grid-cols-2 gap-3 mb-4">
+                                    {p.imageUrls.map((url, idx) => (
+                                      <div
+                                        key={idx}
+                                        className="relative aspect-square border-2 border-[#EBDCC5] overflow-hidden group/img bg-white"
+                                      >
+                                        <img src={url} className="w-full h-full object-cover" />
+                                        <button
+                                          onClick={() =>
+                                            updateConfig((prev) => ({
+                                              ...prev,
+                                              products: prev.products.map((pr) =>
+                                                pr.id === p.id
+                                                  ? {
+                                                      ...pr,
+                                                      imageUrls: pr.imageUrls.filter((_, i) => i !== idx),
+                                                    }
+                                                  : pr
+                                              ),
+                                            }))
+                                          }
+                                          className="absolute inset-0 bg-red-600/80 text-white opacity-0 group-hover/img:opacity-100 flex items-center justify-center"
+                                        >
+                                          <Trash2 size={16} />
+                                        </button>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  <div className="space-y-4 bg-tilo/20 p-4 border border-wood-pale rounded-sm">
+                                    <div className="relative">
+                                      <button className="w-full bg-wood-dark text-white p-3 flex items-center justify-center gap-2 text-[9px] font-bold uppercase tracking-widest">
+                                        <Upload size={14} /> Subir Archivo
+                                      </button>
+                                      <input
+                                        type="file"
+                                        onChange={(e) => handleFileUpload(e, p.id, 'product-img')}
+                                        className="absolute inset-0 opacity-0 cursor-pointer"
+                                        accept="image/*"
+                                      />
+                                    </div>
+                                    <div className="flex gap-2">
+                                      <input
+                                        value={urlInputs[p.id] || ''}
+                                        onChange={(e) =>
+                                          setUrlInputs((prev) => ({ ...prev, [p.id]: e.target.value }))
+                                        }
+                                        placeholder="URL de imagen..."
+                                        className="flex-grow p-2 text-xs border border-wood-pale bg-white"
+                                      />
+                                      <button
+                                        onClick={() => handleUrlUpload(p.id, 'product-img')}
+                                        className="bg-orange-600 text-white p-2"
+                                      >
+                                        <LinkIcon size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="md:col-span-2 space-y-6">
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                                    <div>
+                                      <label className={labelClass}>Nombre</label>
+                                      <input
+                                        value={p.name}
+                                        onFocus={() => {
+                                          frozenProductKeysRef.current[p.id] = {
+                                            letter: getProductLetter(p.name),
+                                            name: p.name,
+                                          };
+                                          setEditingProductId(p.id);
+                                        }}
+                                        onBlur={() => {
+                                          setEditingProductId((curr) => (curr === p.id ? null : curr));
+                                          delete frozenProductKeysRef.current[p.id];
+                                        }}
+                                        onChange={(e) =>
+                                          updateConfig((prev) => ({
+                                            ...prev,
+                                            products: prev.products.map((pr) =>
+                                              pr.id === p.id ? { ...pr, name: e.target.value } : pr
+                                            ),
+                                          }))
+                                        }
+                                        className={inputClass}
+                                      />
+                                    </div>
+                                    <div>
+                                      <label className={labelClass}>Precio (€)</label>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        value={p.price}
+                                        onChange={(e) =>
+                                          updateConfig((prev) => ({
+                                            ...prev,
+                                            products: prev.products.map((pr) =>
+                                              pr.id === p.id ? { ...pr, price: Number(e.target.value) } : pr
+                                            ),
+                                          }))
+                                        }
+                                        className={inputClass}
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                                    <div>
+                                      <label className={labelClass}>Categoría</label>
+                                      <select
+                                        value={p.category}
+                                        onChange={(e) =>
+                                          updateConfig((prev) => ({
+                                            ...prev,
+                                            products: prev.products.map((pr) =>
+                                              pr.id === p.id
+                                                ? {
+                                                    ...pr,
+                                                    category: e.target.value,
+                                                    family:
+                                                      prev.categoryFamilies[e.target.value]?.[0] ||
+                                                      'General',
+                                                  }
+                                                : pr
+                                            ),
+                                          }))
+                                        }
+                                        className={inputClass}
+                                      >
+                                        {config.categories.map((c) => (
+                                          <option key={c} value={c}>
+                                            {c}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <label className={labelClass}>Familia</label>
+                                      <select
+                                        value={p.family}
+                                        onChange={(e) =>
+                                          updateConfig((prev) => ({
+                                            ...prev,
+                                            products: prev.products.map((pr) =>
+                                              pr.id === p.id ? { ...pr, family: e.target.value } : pr
+                                            ),
+                                          }))
+                                        }
+                                        className={inputClass}
+                                      >
+                                        {(config.categoryFamilies[p.category] || ['General']).map(
+                                          (f) => (
+                                            <option key={f} value={f}>
+                                              {f}
+                                            </option>
+                                          )
+                                        )}
+                                      </select>
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <label className={labelClass}>Personalización</label>
+                                    <div className="flex items-center gap-4 bg-orange-50 p-4 border border-orange-200 rounded-sm">
+                                      <input
+                                        type="checkbox"
+                                        id={`check-${p.id}`}
+                                        checked={p.isCustomizable}
+                                        onChange={(e) =>
+                                          updateConfig((prev) => ({
+                                            ...prev,
+                                            products: prev.products.map((pr) =>
+                                              pr.id === p.id
+                                                ? { ...pr, isCustomizable: e.target.checked }
+                                                : pr
+                                            ),
+                                          }))
+                                        }
+                                        className="w-6 h-6 accent-orange-700 cursor-pointer"
+                                      />
+                                      <label
+                                        htmlFor={`check-${p.id}`}
+                                        className="text-[11px] font-black uppercase tracking-widest text-orange-900 cursor-pointer"
+                                      >
+                                        Admite personalización
+                                      </label>
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-4">
+                                    <label className={labelClass}>URL de Video (YouTube o MP4)</label>
+                                    <div className="flex gap-2">
+                                      <div className="relative flex-grow">
+                                        <Video
+                                          className="absolute left-4 top-1/2 -translate-y-1/2 text-wood-dark/40"
+                                          size={18}
+                                        />
+                                        <input
+                                          value={p.videoUrl || ''}
+                                          onChange={(e) =>
+                                            updateConfig((prev) => ({
+                                              ...prev,
+                                              products: prev.products.map((pr) =>
+                                                pr.id === p.id ? { ...pr, videoUrl: e.target.value } : pr
+                                              ),
+                                            }))
+                                          }
+                                          className={`${inputClass} pl-12`}
+                                          placeholder="Ej: https://youtube.com/watch?v=..."
+                                        />
+                                      </div>
+                                      {p.videoUrl && (
+                                        <button
+                                          onClick={() =>
+                                            updateConfig((prev) => ({
+                                              ...prev,
+                                              products: prev.products.map((pr) =>
+                                                pr.id === p.id ? { ...pr, videoUrl: '' } : pr
+                                              ),
+                                            }))
+                                          }
+                                          className="bg-red-500 text-white p-4 rounded-sm hover:bg-red-700"
+                                        >
+                                          <X size={20} />
+                                        </button>
+                                      )}
+                                    </div>
+                                    <p className="text-[9px] text-gray-400 italic">
+                                      Soporta enlaces de YouTube o rutas directas a archivos .mp4
+                                    </p>
+                                  </div>
+
+                                  <div>
+                                    <label className={labelClass}>Medidas aprox. (Opcional)</label>
+                                    <input
+                                      value={p.dimensions || ''}
+                                      onChange={(e) =>
+                                        updateConfig((prev) => ({
+                                          ...prev,
+                                          products: prev.products.map((pr) =>
+                                            pr.id === p.id ? { ...pr, dimensions: e.target.value } : pr
+                                          ),
+                                        }))
+                                      }
+                                      maxLength={100}
+                                      className={inputClass}
+                                      placeholder="Ej: 30x25 cm (si queda vacío no se mostrará)"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className={labelClass}>Descripción</label>
+                                    <textarea
+                                      value={p.description}
+                                      onChange={(e) =>
+                                        updateConfig((prev) => ({
+                                          ...prev,
+                                          products: prev.products.map((pr) =>
+                                            pr.id === p.id ? { ...pr, description: e.target.value } : pr
+                                          ),
+                                        }))
+                                      }
+                                      className={`${inputClass} h-32`}
+                                      placeholder="Detalles de la pieza..."
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 ))}
               </div>

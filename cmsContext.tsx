@@ -221,6 +221,7 @@ export const CmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             videoUrl: data.videoUrl || '',
             category: data.category || 'General',
             family: data.family || 'General',
+            dimensions: typeof data.dimensions === 'string' ? data.dimensions : '',
             isCustomizable: Boolean(data.isCustomizable),
             sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 0,
           });
@@ -377,19 +378,20 @@ export const CmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           videoUrl: clampStr(p.videoUrl || '', 500),
           category: clampStr(p.category || sanitizedCategories[0] || 'General', 100) || 'General',
           family: clampStr(p.family || 'General', 100) || 'General',
+          dimensions: clampStr(p.dimensions || '', 100).trim(),
           isCustomizable: Boolean(p.isCustomizable),
           sortOrder: index,
           updatedAt: serverTimestamp(),
           updatedBy: uid,
         };
 
-        const docBytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+        const docBytes = new TextEncoder().encode(JSON.stringify(payload)).length + 512;
         if (docBytes > 950000) {
           throw new Error(
             `El producto "${payload.name}" supera el límite de 1 MB (demasiadas fotos incrustadas). Reduce la cantidad de fotos o usa URLs.`
           );
         }
-        return payload;
+        return { payload, docBytes };
       });
 
       const seenBlogIds = new Set<string>();
@@ -413,42 +415,139 @@ export const CmsProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: serverTimestamp(),
           updatedBy: uid,
         };
-        const docBytes = new TextEncoder().encode(JSON.stringify(payload)).length;
+        const docBytes = new TextEncoder().encode(JSON.stringify(payload)).length + 512;
         if (docBytes > 950000) {
           throw new Error(
             `El artículo "${payload.title}" supera el límite de 1 MB. Reduce el tamaño de su imagen.`
           );
         }
-        return payload;
+        return { payload, docBytes };
       });
 
       try {
-        type BatchOp = (b: ReturnType<typeof writeBatch>) => void;
-        const ops: BatchOp[] = [];
-        ops.push((b) => b.set(doc(db, 'site_settings', 'main'), settingsPayload));
+        interface SizedBatchOp {
+          bytes: number;
+          apply: (b: ReturnType<typeof writeBatch>) => void;
+        }
+        const ops: SizedBatchOp[] = [];
 
-        for (const prod of preparedProducts) {
-          ops.push((b) => b.set(doc(db, 'products', prod.id), prod));
+        const remoteSettings = remoteSettingsRef.current;
+        const settingsChanged =
+          !remoteSettings ||
+          remoteSettings.siteName !== settingsPayload.siteName ||
+          remoteSettings.logoUrl !== settingsPayload.logoUrl ||
+          JSON.stringify(remoteSettings.home) !== JSON.stringify(settingsPayload.home) ||
+          JSON.stringify(remoteSettings.about) !== JSON.stringify(settingsPayload.about) ||
+          JSON.stringify(remoteSettings.contact) !== JSON.stringify(settingsPayload.contact) ||
+          JSON.stringify(remoteSettings.categories) !== JSON.stringify(settingsPayload.categories) ||
+          JSON.stringify(remoteSettings.categoryFamilies) !==
+            JSON.stringify(settingsPayload.categoryFamilies);
+
+        if (settingsChanged) {
+          ops.push({
+            bytes: settingsBytes + 512,
+            apply: (b) => b.set(doc(db, 'site_settings', 'main'), settingsPayload),
+          });
+        }
+
+        const remoteProductMap = new Map<string, StoredProduct>();
+        if (productsLoadedRef.current && remoteProductsRef.current) {
+          for (const rp of remoteProductsRef.current) {
+            remoteProductMap.set(rp.id, rp);
+          }
+        }
+
+        for (const { payload, docBytes } of preparedProducts) {
+          const prev = remoteProductMap.get(payload.id);
+          const isSame =
+            prev &&
+            prev.name === payload.name &&
+            prev.price === payload.price &&
+            prev.description === payload.description &&
+            (prev.dimensions || '') === payload.dimensions &&
+            (prev.videoUrl || '') === payload.videoUrl &&
+            prev.category === payload.category &&
+            prev.family === payload.family &&
+            prev.isCustomizable === payload.isCustomizable &&
+            (prev.sortOrder ?? 0) === payload.sortOrder &&
+            JSON.stringify(prev.imageUrls) === JSON.stringify(payload.imageUrls);
+
+          if (!isSame) {
+            ops.push({
+              bytes: docBytes,
+              apply: (b) => b.set(doc(db, 'products', payload.id), payload),
+            });
+          }
         }
         for (const oldProdId of cloudProductIdsRef.current) {
           if (!seenProductIds.has(oldProdId)) {
-            ops.push((b) => b.delete(doc(db, 'products', oldProdId)));
+            ops.push({
+              bytes: 256,
+              apply: (b) => b.delete(doc(db, 'products', oldProdId)),
+            });
           }
         }
 
-        for (const post of preparedBlog) {
-          ops.push((b) => b.set(doc(db, 'blog_posts', post.id), post));
+        const remoteBlogMap = new Map<string, StoredBlogPost>();
+        if (blogLoadedRef.current && remoteBlogRef.current) {
+          for (const rb of remoteBlogRef.current) {
+            remoteBlogMap.set(rb.id, rb);
+          }
+        }
+
+        for (const { payload, docBytes } of preparedBlog) {
+          const prev = remoteBlogMap.get(payload.id);
+          const isSame =
+            prev &&
+            prev.title === payload.title &&
+            prev.excerpt === payload.excerpt &&
+            prev.content === payload.content &&
+            prev.date === payload.date &&
+            prev.imageUrl === payload.imageUrl &&
+            (prev.sortOrder ?? 0) === payload.sortOrder;
+
+          if (!isSame) {
+            ops.push({
+              bytes: docBytes,
+              apply: (b) => b.set(doc(db, 'blog_posts', payload.id), payload),
+            });
+          }
         }
         for (const oldBlogId of cloudBlogIdsRef.current) {
           if (!seenBlogIds.has(oldBlogId)) {
-            ops.push((b) => b.delete(doc(db, 'blog_posts', oldBlogId)));
+            ops.push({
+              bytes: 256,
+              apply: (b) => b.delete(doc(db, 'blog_posts', oldBlogId)),
+            });
           }
         }
 
-        for (let i = 0; i < ops.length; i += 400) {
-          const batch = writeBatch(db);
-          ops.slice(i, i + 400).forEach((applyOp) => applyOp(batch));
-          await batch.commit();
+        // Firestore limita cada writeBatch/transacción a 10 MiB totales y 500 operaciones.
+        // Dividimos cada lote a <= 3.5 MB y <= 250 operaciones para evitar "datastore transaction or write too big".
+        const MAX_BATCH_BYTES = 3_500_000;
+        const MAX_BATCH_OPS = 250;
+        let currentBatch = writeBatch(db);
+        let currentBatchBytes = 0;
+        let currentBatchCount = 0;
+
+        for (const op of ops) {
+          if (
+            currentBatchCount > 0 &&
+            (currentBatchBytes + op.bytes > MAX_BATCH_BYTES ||
+              currentBatchCount >= MAX_BATCH_OPS)
+          ) {
+            await currentBatch.commit();
+            currentBatch = writeBatch(db);
+            currentBatchBytes = 0;
+            currentBatchCount = 0;
+          }
+          op.apply(currentBatch);
+          currentBatchBytes += op.bytes;
+          currentBatchCount++;
+        }
+
+        if (currentBatchCount > 0) {
+          await currentBatch.commit();
         }
         const orderedNextConfig: SiteConfig = {
           ...nextConfig,
