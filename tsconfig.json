@@ -15,7 +15,17 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx"
   },
-  "include": ["index.tsx", "services", "pages", "components", "types.ts"]
+  "include": [
+    "index.tsx",
+    "services",
+    "pages",
+    "components",
+    "types.ts",
+    "server.ts",
+    "server/describeProduct.ts",
+    "netlify/functions/describe-product.ts"
+  ]
 }

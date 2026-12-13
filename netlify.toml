@@ -2,6 +2,15 @@
   publish = "dist"
   command = "npm run build"
 
+[functions]
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/api/describe-product"
+  to = "/.netlify/functions/describe-product"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

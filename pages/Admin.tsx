@@ -31,6 +31,8 @@ import {
   Search,
   ChevronDown,
   ChevronUp,
+  Sparkles,
+  Undo2,
 } from 'lucide-react';
 
 const MAX_DOC_BYTES = 950_000;
@@ -104,6 +106,11 @@ const Admin: React.FC = () => {
   const [urlInputs, setUrlInputs] = useState<Record<string, string>>({});
   const [newCatName, setNewCatName] = useState('');
   const [newFamilyInputs, setNewFamilyInputs] = useState<Record<string, string>>({});
+  const [generatingDescForId, setGeneratingDescForId] = useState<string | null>(null);
+  const [descUndoMap, setDescUndoMap] = useState<Record<string, string>>({});
+  const [aiDescInfoMap, setAiDescInfoMap] = useState<Record<string, string>>({});
+  const [aiDescErrorMap, setAiDescErrorMap] = useState<Record<string, string>>({});
+  const [aiHints, setAiHints] = useState<Record<string, string>>({});
 
   const latestConfigRef = useRef<SiteConfig>(config);
 
@@ -634,6 +641,101 @@ const Admin: React.FC = () => {
       }
       return next;
     });
+  };
+
+  const handleSuggestDescription = async (product: SiteConfig['products'][number]) => {
+    if (generatingDescForId) return;
+
+    const hint = (aiHints[product.id] || '').trim();
+    if (product.imageUrls.length === 0 && !hint) {
+      setAiDescErrorMap((prev) => ({
+        ...prev,
+        [product.id]:
+          'Sube o enlaza al menos una fotografía del producto (o escribe una breve nota) para analizarla y sugerir la descripción.',
+      }));
+      return;
+    }
+
+    setGeneratingDescForId(product.id);
+    setAiDescErrorMap((prev) => {
+      const next = { ...prev };
+      delete next[product.id];
+      return next;
+    });
+    setAiDescInfoMap((prev) => {
+      const next = { ...prev };
+      delete next[product.id];
+      return next;
+    });
+
+    try {
+      const referenceProducts = latestConfigRef.current.products
+        .filter((pr) => pr.id !== product.id && pr.description && pr.description.trim().length > 10)
+        .map((pr) => ({
+          name: pr.name,
+          category: pr.category,
+          family: pr.family,
+          dimensions: pr.dimensions || '',
+          isCustomizable: pr.isCustomizable,
+          description: pr.description,
+        }));
+
+      const response = await fetch('/api/describe-product', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          product: {
+            name: product.name,
+            category: product.category,
+            family: product.family,
+            dimensions: product.dimensions || '',
+            isCustomizable: product.isCustomizable,
+            currentDescription: product.description,
+            imageUrls: product.imageUrls,
+            extraHint: hint,
+          },
+          referenceProducts,
+        }),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        description?: string;
+        analyzedImagesCount?: number;
+        examplesUsedCount?: number;
+        error?: string;
+      };
+
+      if (!response.ok || !payload.description) {
+        throw new Error(
+          payload.error || 'No se pudo generar una sugerencia de descripción en este momento.'
+        );
+      }
+
+      const previousText = product.description || '';
+      setDescUndoMap((prev) => ({ ...prev, [product.id]: previousText }));
+
+      updateConfig((prev) => ({
+        ...prev,
+        products: prev.products.map((pr) =>
+          pr.id === product.id ? { ...pr, description: payload.description! } : pr
+        ),
+      }));
+
+      const imgCount = payload.analyzedImagesCount ?? 0;
+      const exCount = payload.examplesUsedCount ?? 0;
+      setAiDescInfoMap((prev) => ({
+        ...prev,
+        [product.id]: `Sugerencia generada con ${imgCount} ${imgCount === 1 ? 'foto' : 'fotos'} y ${exCount} ${exCount === 1 ? 'ejemplo' : 'ejemplos'} del taller. Puedes editar cualquier frase directamente abajo.`,
+      }));
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Error al conectar con el asistente de descripciones.';
+      setAiDescErrorMap((prev) => ({ ...prev, [product.id]: msg }));
+    } finally {
+      setGeneratingDescForId(null);
+    }
   };
 
   const inputClass =
@@ -1685,20 +1787,125 @@ const Admin: React.FC = () => {
                                     />
                                   </div>
 
-                                  <div>
-                                    <label className={labelClass}>Descripción</label>
+                                  <div className="space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <label className={`${labelClass} mb-0`}>Descripción</label>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {descUndoMap[p.id] !== undefined && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const prevText = descUndoMap[p.id];
+                                              updateConfig((prev) => ({
+                                                ...prev,
+                                                products: prev.products.map((pr) =>
+                                                  pr.id === p.id
+                                                    ? { ...pr, description: prevText }
+                                                    : pr
+                                                ),
+                                              }));
+                                              setDescUndoMap((prev) => {
+                                                const next = { ...prev };
+                                                delete next[p.id];
+                                                return next;
+                                              });
+                                              setAiDescInfoMap((prev) => {
+                                                const next = { ...prev };
+                                                delete next[p.id];
+                                                return next;
+                                              });
+                                            }}
+                                            className="px-3 py-1.5 border border-[#EBDCC5] bg-white hover:bg-gray-50 text-[#4A3728] text-[10px] font-bold uppercase tracking-wider rounded-sm flex items-center gap-1.5"
+                                          >
+                                            <Undo2 size={12} /> Deshacer
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSuggestDescription(p)}
+                                          disabled={generatingDescForId !== null}
+                                          className="px-3.5 py-1.5 bg-[#4A3728] hover:bg-black text-white text-[10px] font-black uppercase tracking-wider rounded-sm flex items-center gap-1.5 shadow-sm transition-colors disabled:opacity-60"
+                                        >
+                                          {generatingDescForId === p.id ? (
+                                            <>
+                                              <Loader2 size={13} className="animate-spin" />
+                                              Analizando fotos...
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Sparkles size={13} className="text-amber-300" />
+                                              {p.description.trim()
+                                                ? 'Sugerir / mejorar con IA'
+                                                : 'Sugerir descripción con IA'}
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    </div>
+
+                                    <input
+                                      type="text"
+                                      value={aiHints[p.id] || ''}
+                                      onChange={(e) =>
+                                        setAiHints((prev) => ({ ...prev, [p.id]: e.target.value }))
+                                      }
+                                      maxLength={180}
+                                      placeholder="Nota opcional para la IA (ej: 5 capas de madera de tilo, regalo personalizado...)"
+                                      className="w-full bg-[#FDFBF7] border border-[#EBDCC5] px-3 py-2 outline-none focus:border-[#4A3728] text-[#4A3728] text-xs rounded-sm"
+                                    />
+
+                                    {aiDescErrorMap[p.id] && (
+                                      <div className="bg-red-50 border border-red-200 text-red-700 text-xs px-3 py-2 rounded-sm flex items-start justify-between gap-2">
+                                        <span>{aiDescErrorMap[p.id]}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAiDescErrorMap((prev) => {
+                                              const next = { ...prev };
+                                              delete next[p.id];
+                                              return next;
+                                            })
+                                          }
+                                          className="p-0.5 hover:bg-red-100 rounded shrink-0"
+                                        >
+                                          <X size={13} />
+                                        </button>
+                                      </div>
+                                    )}
+
+                                    {aiDescInfoMap[p.id] && (
+                                      <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs px-3 py-2 rounded-sm flex items-start justify-between gap-2">
+                                        <span>{aiDescInfoMap[p.id]}</span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setAiDescInfoMap((prev) => {
+                                              const next = { ...prev };
+                                              delete next[p.id];
+                                              return next;
+                                            })
+                                          }
+                                          className="p-0.5 hover:bg-emerald-100 rounded shrink-0"
+                                        >
+                                          <X size={13} />
+                                        </button>
+                                      </div>
+                                    )}
+
                                     <textarea
                                       value={p.description}
                                       onChange={(e) =>
                                         updateConfig((prev) => ({
                                           ...prev,
                                           products: prev.products.map((pr) =>
-                                            pr.id === p.id ? { ...pr, description: e.target.value } : pr
+                                            pr.id === p.id
+                                              ? { ...pr, description: e.target.value }
+                                              : pr
                                           ),
                                         }))
                                       }
-                                      className={`${inputClass} h-32`}
-                                      placeholder="Detalles de la pieza..."
+                                      className={`${inputClass} h-36`}
+                                      placeholder="Detalles de la pieza... (o pulsa 'Sugerir descripción con IA' tras añadir una foto)"
                                     />
                                   </div>
                                 </div>
