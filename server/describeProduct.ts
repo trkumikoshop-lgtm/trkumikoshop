@@ -49,10 +49,25 @@ function getAiClient(apiKey: string | undefined): GoogleGenAI | null {
   });
 }
 
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
+
+function normalizeImageMimeType(raw: string): string | null {
+  const clean = raw.split(';')[0].trim().toLowerCase();
+  if (clean === 'image/jpg') return 'image/jpeg';
+  return SUPPORTED_IMAGE_MIME_TYPES.has(clean) ? clean : null;
+}
+
 function parseDataUrl(url: string): Part | null {
   const match = url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
   if (!match) return null;
-  const mimeType = match[1].toLowerCase();
+  const mimeType = normalizeImageMimeType(match[1]);
+  if (!mimeType) return null;
   const data = match[2].replace(/\s+/g, '');
   if (!data) return null;
   return {
@@ -74,8 +89,8 @@ async function fetchRemoteImageAsPart(url: string): Promise<Part | null> {
     });
     if (!response.ok) return null;
     const rawContentType = response.headers.get('content-type') || '';
-    const mimeType = rawContentType.split(';')[0].trim().toLowerCase();
-    if (!mimeType.startsWith('image/')) return null;
+    const mimeType = normalizeImageMimeType(rawContentType);
+    if (!mimeType) return null;
 
     const arrayBuffer = await response.arrayBuffer();
     if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_REMOTE_IMAGE_BYTES) {
@@ -151,17 +166,22 @@ function extractErrorInfo(err: unknown): { status: number; message: string } {
       : NaN;
 
   const upper = rawMessage.toUpperCase();
+  if (upper.includes('HTTP_REFERRER_BLOCKED') || upper.includes('REFERER')) {
+    return {
+      status: 403,
+      message:
+        'La clave de API tiene restricciones de dominio web (HTTP referrer) activadas. En Google Cloud / AI Studio quita la restricción de sitios web de la clave porque Netlify la usa desde el servidor.',
+    };
+  }
   if (
     statusCandidate === 403 ||
-    statusCandidate === 400 ||
     upper.includes('API_KEY_INVALID') ||
-    upper.includes('PERMISSION_DENIED') ||
-    upper.includes('API KEY')
+    upper.includes('API KEY NOT VALID') ||
+    upper.includes('PERMISSION_DENIED')
   ) {
     return {
       status: statusCandidate === 400 ? 400 : 403,
-      message:
-        'La clave de API no es válida o no tiene permisos. Revisa la variable GEMINI_API_KEY en la configuración del servidor.',
+      message: `La clave GEMINI_API_KEY no es válida o no tiene permisos (${rawMessage.slice(0, 180)}). Verifica en Netlify que copiaste la clave completa sin espacios y pulsaste "Trigger deploy".`,
     };
   }
   if (statusCandidate === 429 || upper.includes('RESOURCE_EXHAUSTED') || upper.includes('QUOTA')) {
@@ -174,12 +194,12 @@ function extractErrorInfo(err: unknown): { status: number; message: string } {
   if (statusCandidate === 404 || upper.includes('NOT_FOUND')) {
     return {
       status: 502,
-      message: 'El servicio de análisis de imágenes no está disponible con la configuración actual.',
+      message: `El servicio de análisis no encontró el modelo solicitado (${rawMessage.slice(0, 180)}).`,
     };
   }
   return {
-    status: 500,
-    message: `No se pudo generar la descripción en este momento: ${rawMessage}`,
+    status: statusCandidate >= 400 && statusCandidate < 600 ? statusCandidate : 500,
+    message: `Error al generar la descripción: ${rawMessage.slice(0, 220)}`,
   };
 }
 

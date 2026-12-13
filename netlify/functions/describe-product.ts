@@ -13,6 +13,11 @@ export default async (req: Request): Promise<Response> => {
     return Response.json({ error: 'Cuerpo JSON inválido.' }, { status: 400 });
   }
 
-  const result = await handleDescribeProduct(body, process.env.GEMINI_API_KEY);
+  const netlifyEnv = (
+    globalThis as { Netlify?: { env?: { get?: (name: string) => string | undefined } } }
+  ).Netlify?.env;
+  const apiKey = netlifyEnv?.get?.('GEMINI_API_KEY') ?? process.env.GEMINI_API_KEY;
+
+  const result = await handleDescribeProduct(body, apiKey);
   return Response.json(result.body, { status: result.status });
 };
